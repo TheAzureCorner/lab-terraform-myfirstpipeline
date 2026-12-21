@@ -1,18 +1,17 @@
-# Terraform files
+# Terraform (commit .terraform.lock.hcl - it pins provider checksums)
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfvars
-!*.tfvars.example
-.terraform.lock.hcl
-crash.log
-crash.*.log
+*.tfvars.json
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
 .terraformrc
 terraform.rc
+tfplan
+*.tfplan
 
 # OS files
 .DS_Store
@@ -25,19 +24,9 @@ Thumbs.db
 *.swo
 *~
 
-# SSH keys
+# Keys
 *.pem
 *.key
-id_rsa*
-*.pub
-!ssh_public_key.example
 
-# Azure CLI
-.azure/
-
-# Logs
+# Logs (includes crash.log)
 *.log
-
-# Plan files
-*.tfplan
-tfplan*

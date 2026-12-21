@@ -1,266 +1,194 @@
-# ============================================================================
-# PIPELINE NAME: Deploy Windows Server 2025 VM with Bastion to Azure
-# PURPOSE: Secure, multi-stage pipeline with manual approval and drift protection.
+# =============================================================================
+# Terraform CI/CD - Windows Server 2025 VM with Azure Bastion
 #
-# PREREQUISITES (⚠️ MUST BE COMPLETED BEFORE RUNNING):
-# 1. Terraform Remote Backend (Azure Storage) MUST be configured in main.tf
-#    - See BACKEND-SETUP.md for complete setup instructions
-#    - Backend allows state to persist between the 'plan' and 'apply' runners
-#    - Without backend, pipeline WILL FAIL at apply stage
-# 2. GitHub Environment 'production' must be created in Settings -> Environments
-#    - Add required reviewers to enable manual approval gate
+#   CI (every pull request and push): fmt -> init -> validate -> lint -> plan
+#   CD (push to main or manual run):  approval gate -> re-plan -> apply
 #
-# SECURE PATTERN:
-# 1. Split into two jobs: 'plan' and 'apply'
-# 2. Plan job conditionally runs 'terraform plan' OR 'terraform plan -destroy'
-# 3. Apply job 'needs' plan to finish first
-# 4. 'environment: production' creates a manual approval gate BETWEEN jobs
-# 5. Apply job runs appropriate action after approval (apply OR destroy)
-# 6. No plan files are stored - prevents secret leakage from plan artifacts
-# 7. Both jobs authenticate independently (separate runners)
-# 8. Remote backend ensures state persistence across jobs
-# ============================================================================
+# Azure sign-in uses OpenID Connect (workload identity federation), so no
+# client secrets are stored in GitHub. Setup steps: docs/setup.md.
+# Line-by-line walkthrough: docs/pipeline.md.
+# =============================================================================
+name: Terraform CI/CD
 
-# ============================================================================
-# PIPELINE NAME
-name: Deploy VM with Bastion
-# ============================================================================
-
-# ============================================================================
-# TRIGGER: When does this pipeline run?
-# ============================================================================
 on:
-  # Trigger when code is pushed to the main branch
-  push:
-    branches:
-      - main
-    # Only run if Terraform files or the pipeline itself changes
+  pull_request:
+    branches: [main]
     paths:
-      - "**.tf" # Any Terraform file
-      - "**.tfvars" # Any Terraform variables file
-      - ".github/workflows/**" # Pipeline changes
-
-  # Allow manual trigger from GitHub Actions UI
+      - "terraform/**"
+      - ".github/workflows/deploy.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/deploy.yml"
   workflow_dispatch:
-    # Manual triggers can include optional inputs
     inputs:
       destroy:
-        description: "Destroy infrastructure? (true/false)"
-        required: false
-        default: "false"
+        description: "Destroy every resource in this configuration"
+        type: boolean
+        default: false
 
-# ============================================================================
-# ENVIRONMENT VARIABLES: Values available to all jobs
-# ============================================================================
+# Deny everything by default; each job grants only what it needs.
+permissions: {}
+
 env:
-  TF_VERSION: "1.6.0" # Terraform version to use
-  WORKING_DIR: "." # Directory containing Terraform files
+  TF_VERSION: "1.17.3"
+  TFLINT_VERSION: "v0.66.0"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  ARM_USE_OIDC: "true"
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
+  DESTROY: ${{ inputs.destroy == true }}
+  # Summarises a plan as "which resources, which actions" so CI and CD plans can be compared.
+  PLAN_FILTER: "[.resource_changes[]? | {address, actions: .change.actions}]"
 
-# ============================================================================
-# JOBS: The actual work the pipeline does
-# ============================================================================
+defaults:
+  run:
+    shell: bash
+    working-directory: terraform
+
 jobs:
-  # --------------------------------------------------------------------------
-  # JOB 1: Plan Infrastructure
-  # --------------------------------------------------------------------------
-  # This job validates and plans changes for review. The plan is logged
-  # but NOT saved to a file to prevent potential secret leakage.
-  # Conditionally runs either 'plan' or 'plan -destroy' based on input.
+  # ---------------------------------------------------------------------------
+  # CI - runs as the read-only "plan" identity (Reader on the subscription).
+  # ---------------------------------------------------------------------------
   plan:
-    name: "Plan Infrastructure"
+    name: CI - validate and plan
     runs-on: ubuntu-latest
-
-    # Set default settings for all steps in this job
-    defaults:
-      run:
-        shell: bash
-        working-directory: ${{ env.WORKING_DIR }}
+    permissions:
+      contents: read
+      id-token: write # lets the job request an OIDC token for Azure
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_PLAN_CLIENT_ID }}
+    outputs:
+      has_changes: ${{ steps.plan.outputs.has_changes }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
 
     steps:
-      # ----------------------------------------------------------------------
-      # STEP 1: Checkout Code
-      # ----------------------------------------------------------------------
-      - name: "📥 Checkout Repository"
-        uses: actions/checkout@v4
+      # Third-party actions are pinned to a full commit SHA; Dependabot keeps them current.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # ----------------------------------------------------------------------
-      # STEP 2: Setup Terraform
-      # ----------------------------------------------------------------------
-      - name: "🔧 Setup Terraform"
-        uses: hashicorp/setup-terraform@v3
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
 
-      # ----------------------------------------------------------------------
-      # STEP 3: Azure Login
-      # ----------------------------------------------------------------------
-      - name: "🔐 Azure Login"
-        uses: azure/login@v1
+      - name: Set up TFLint
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          tflint_version: ${{ env.TFLINT_VERSION }}
 
-      # ----------------------------------------------------------------------
-      # STEP 4: Terraform Init
-      # ----------------------------------------------------------------------
-      - name: "🏗️ Terraform Init"
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff
+
+      - name: Initialise
         run: terraform init
 
-      # ----------------------------------------------------------------------
-      # STEP 5: Terraform Validate
-      # ----------------------------------------------------------------------
-      - name: "✅ Terraform Validate"
+      - name: Validate
         run: terraform validate
 
-      # ----------------------------------------------------------------------
-      # STEP 6: Terraform Format Check
-      # ----------------------------------------------------------------------
-      - name: "📝 Terraform Format Check"
-        run: terraform fmt -check -recursive
-
-      # ----------------------------------------------------------------------
-      # STEP 7: Terraform Plan (For Review Only)
-      # ----------------------------------------------------------------------
-      # SECURITY: Using TF_VAR_ environment variable instead of -var flag
-      # Benefits:
-      # - Secrets don't appear in command-line logs
-      # - Reduced exposure risk if Terraform errors
-      # - Industry standard for secret management
-      # - Terraform automatically detects TF_VAR_* environment variables
-      #
-      # NOTE: No -out flag used. Plan output is logged for human review,
-      # but NOT saved to prevent potential secret leakage from plan files.
-      - name: "📋 Terraform Plan (Review Only)"
+      - name: Lint
         env:
-          TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }} # avoids rate limits when downloading TFLint plugins
         run: |
-          if [ "${{ github.event.inputs.destroy }}" == "true" ]; then
-            echo "⚠️ RUNNING PLAN FOR DESTRUCTION"
-            terraform plan -destroy
-          else
-            echo "🚀 RUNNING PLAN FOR DEPLOYMENT"
-            terraform plan
-          fi
+          tflint --init
+          tflint --format compact
 
-  # --------------------------------------------------------------------------
-  # JOB 2: Apply Infrastructure
-  # --------------------------------------------------------------------------
-  # This job runs the appropriate action after manual approval.
-  # Conditionally executes 'apply' OR 'destroy' based on workflow input.
-  # Runs on a separate runner with fresh authentication.
+      # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes to apply.
+      - name: Plan
+        id: plan
+        run: |
+          args=(-lock-timeout=5m -detailed-exitcode -out=tfplan)
+          if [ "$DESTROY" = "true" ]; then args+=(-destroy); fi
+
+          exitcode=0
+          terraform plan "${args[@]}" || exitcode=$?
+          if [ "$exitcode" -eq 1 ]; then exit 1; fi
+
+          if [ "$exitcode" -eq 2 ]; then has_changes=true; else has_changes=false; fi
+          echo "has_changes=$has_changes" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$(terraform show -json tfplan | jq -c "$PLAN_FILTER" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish plan to job summary
+        run: |
+          {
+            echo "## Terraform plan"
+            echo '```'
+            terraform show -no-color tfplan
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # CD - runs as the "apply" identity (Contributor), which can only be used
+  # from the protected "production" environment after a reviewer approves.
+  # ---------------------------------------------------------------------------
   apply:
-    name: "Apply Infrastructure"
-    runs-on: ubuntu-latest
-
-    # This job only runs after 'plan' completes successfully
+    name: CD - apply to production
     needs: plan
-
-    # The environment gate creates a manual approval pause BEFORE this job runs
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' &&
+      needs.plan.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
     environment:
       name: production
-      url: https://portal.azure.com
-
-    defaults:
-      run:
-        shell: bash
-        working-directory: ${{ env.WORKING_DIR }}
+      url: ${{ steps.outputs.outputs.portal_url }}
+    # One deployment at a time; never cancel an apply that is already running.
+    concurrency:
+      group: terraform-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ARM_CLIENT_ID: ${{ vars.AZURE_APPLY_CLIENT_ID }}
+      APPROVED_FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
 
     steps:
-      # ----------------------------------------------------------------------
-      # STEP 1: Checkout Code
-      # ----------------------------------------------------------------------
-      - name: "📥 Checkout Repository"
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # ----------------------------------------------------------------------
-      # STEP 2: Setup Terraform
-      # ----------------------------------------------------------------------
-      - name: "🔧 Setup Terraform"
-        uses: hashicorp/setup-terraform@v3
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
 
-      # ----------------------------------------------------------------------
-      # STEP 3: Azure Login
-      # ----------------------------------------------------------------------
-      - name: "🔐 Azure Login"
-        uses: azure/login@v1
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-
-      # ----------------------------------------------------------------------
-      # STEP 4: Terraform Init
-      # ----------------------------------------------------------------------
-      - name: "🏗️ Terraform Init"
+      - name: Initialise
         run: terraform init
 
-      # ----------------------------------------------------------------------
-      # STEP 5: Terraform Apply (CONDITIONAL)
-      # ----------------------------------------------------------------------
-      # This step only runs AFTER manual approval AND if NOT destroying
-      # Runs a FRESH apply (not from a saved plan file)
-      # The logic lies in the specific symbol != which means "DOES NOT EQUAL."
-      - name: "🚀 Terraform Apply"
-        if: github.event.inputs.destroy != 'true'
-        env:
-          TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
-        run: terraform apply -auto-approve
+      # Plan files contain the VM password, so they are never uploaded as artifacts.
+      # Instead we re-plan here and refuse to continue if it differs from what was approved.
+      - name: Re-plan and compare with the approved plan
+        run: |
+          args=(-lock-timeout=5m -out=tfplan)
+          if [ "$DESTROY" = "true" ]; then args+=(-destroy); fi
+          terraform plan "${args[@]}"
 
-      # ----------------------------------------------------------------------
-      # STEP 6: Terraform Destroy (CONDITIONAL)
-      # ----------------------------------------------------------------------
-      # This step only runs AFTER manual approval AND if destroying
-      # SECURITY: Using TF_VAR_ for secure secret handling
-      - name: "💣 Terraform Destroy"
-        if: github.event.inputs.destroy == 'true'
-        env:
-          TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
-        run: terraform destroy -auto-approve
+          fingerprint=$(terraform show -json tfplan | jq -c "$PLAN_FILTER" | sha256sum | cut -d' ' -f1)
+          if [ "$fingerprint" != "$APPROVED_FINGERPRINT" ]; then
+            echo "::error::The plan changed after it was approved. Re-run the workflow and review the new plan."
+            exit 1
+          fi
 
-      # ----------------------------------------------------------------------
-      # STEP 7: Terraform Output
-      # ----------------------------------------------------------------------
-      # Only show outputs if we deployed (not destroyed)
-      - name: "📊 Terraform Output"
-        if: github.event.inputs.destroy != 'true'
-        run: terraform output
-# ============================================================================
-# SUMMARY OF WHAT THIS PIPELINE DOES:
-# ============================================================================
-# JOB 1: PLAN (For Review)
-# 1. Checks out your code from GitHub
-# 2. Installs Terraform
-# 3. Logs into Azure
-# 4. Initialises Terraform (downloads providers)
-# 5. Validates your Terraform code
-# 6. Checks code formatting
-# 7. Conditionally runs 'plan' OR 'plan -destroy' for review
-#    - Shows what WILL BE CREATED (if deploying)
-#    - Shows what WILL BE DESTROYED (if destroying)
-#
-# --- PAUSES HERE FOR MANUAL APPROVAL ---
-#
-# JOB 2: APPLY (Runs ONLY after Plan succeeds AND manual approval)
-# 1. Checks out your code from GitHub (fresh runner)
-# 2. Sets up Terraform
-# 3. Logs into Azure
-# 4. Initializes Terraform
-# 5. Conditionally runs 'apply' OR 'destroy' based on workflow input
-#    - Creates Windows Server 2025 VM in Azure (if deploying)
-#    - Destroys all managed resources (if destroying)
-# 6. Shows outputs (if deployed, not destroyed)
-#
-# SECURE PATTERN FOR GITHUB ACTIONS:
-# - Plan job logs output for human review (no plan file saved)
-# - Conditional logic ensures reviewers see accurate destruction plans
-# - Manual approval gate occurs BETWEEN jobs (environment: production)
-# - Apply job runs appropriate action after approval
-# - No plan files stored as artifacts (prevents potential secret leakage)
-# - Each job authenticates independently (separate runners)
-# - Requires remote backend to persist state between runners
-#
-# PREREQUISITES:
-# 1. Remote backend (Azure Storage) MUST be configured in your Terraform files
-# 2. 'production' environment MUST be created: Settings → Environments → 'production'
-# 3. Required reviewers MUST be added to the production environment (Yourself for this lab)
-# ============================================================================
+      - name: Apply
+        run: terraform apply tfplan
 
+      - name: Publish outputs
+        id: outputs
+        if: env.DESTROY != 'true'
+        run: |
+          echo "portal_url=$(terraform output -raw resource_group_portal_url)" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Deployment outputs"
+            echo '```'
+            terraform output
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
