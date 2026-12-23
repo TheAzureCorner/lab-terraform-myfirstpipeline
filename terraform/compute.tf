@@ -20,10 +20,10 @@ resource "azurerm_windows_virtual_machine" "main" {
   admin_username        = var.admin_username
   admin_password        = var.admin_password
   network_interface_ids = [azurerm_network_interface.vm.id]
-  patch_mode            = "AutomaticByPlatform"
+  patch_mode            = "AutomaticByPlatform" # Azure installs security updates for you
   patch_assessment_mode = "AutomaticByPlatform"
-  secure_boot_enabled   = true
-  vtpm_enabled          = true
+  secure_boot_enabled   = true # Trusted Launch: only trusted code can boot
+  vtpm_enabled          = true # Trusted Launch: a virtual security chip (TPM)
   tags                  = local.tags
 
   os_disk {
@@ -38,5 +38,6 @@ resource "azurerm_windows_virtual_machine" "main" {
     version   = "latest"
   }
 
+  # Lets you see the VM's screen in the portal if it ever fails to start.
   boot_diagnostics {}
 }

@@ -1,184 +1,168 @@
-# My First Pipeline: Terraform CI/CD on Azure with GitHub Actions
+# 🚀 My First Pipeline
 
-A hands-on lab for people new to Terraform. You will build a small but realistic Azure environment - a Windows Server 2025 VM reachable only through Azure Bastion - and deploy it the way production teams do: **pull request → automated checks and plan → human approval → apply**.
+[![Terraform CI/CD](https://github.com/TheAzureCorner/lab-terraform-myfirstpipeline/actions/workflows/deploy.yml/badge.svg)](https://github.com/TheAzureCorner/lab-terraform-myfirstpipeline/actions/workflows/deploy.yml)
+![Terraform](https://img.shields.io/badge/Terraform-1.17-7B42BC?logo=terraform&logoColor=white)
+![AzureRM](https://img.shields.io/badge/azurerm-5.x-0078D4?logo=microsoftazure&logoColor=white)
+![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-OIDC-2088FF?logo=githubactions&logoColor=white)
 
-Everything follows current HashiCorp and Microsoft guidance: OpenID Connect instead of stored secrets, least-privilege identities, remote state with Entra ID auth, pinned versions and an approval gate.
-
----
-
-## What you will learn
-
-- How a **CI/CD pipeline** for infrastructure is structured, and why CI (checks + plan) and CD (apply) are separate.
-- How to read a **Terraform plan** and approve or reject it.
-- How GitHub Actions signs in to Azure with **OIDC** - no passwords or client secrets in GitHub.
-- Why **remote state** matters and how to secure it.
-- How **least privilege** works in practice: a read-only identity for PRs, a deploy identity that only works after approval.
-- The **HashiCorp style guide** layout for a Terraform project.
+Your first **CI/CD pipeline for infrastructure**. You'll deploy a Windows Server 2025 VM to Azure the way real teams do it: **pull request ➜ automatic checks ➜ human approval ➜ deploy**. No clicking around the portal, no passwords stored in GitHub.
 
 ---
 
-## What gets deployed
+## 🎯 What you'll learn
 
-```text
-┌──────────────────────────── rg-myfirstpipeline-dev ─────────────────────────────┐
-│                                                                                  │
-│   vnet-myfirstpipeline-dev (10.0.0.0/16)                                         │
-│   ┌───────────────────────────────┐      ┌──────────────────────────────────┐    │
-│   │ snet-vm (10.0.1.0/24)         │      │ AzureBastionSubnet (10.0.2.0/26) │    │
-│   │ + NSG: RDP from Bastion only  │      │                                  │    │
-│   │                               │ RDP  │   Azure Bastion (Basic)          │    │
-│   │   Windows Server 2025 VM  ◄───┼──────┼── + public IP ◄──── your browser │    │
-│   │   no public IP                │      │                                  │    │
-│   └───────────────────────────────┘      └──────────────────────────────────┘    │
-└──────────────────────────────────────────────────────────────────────────────────┘
-```
-
-| Resource | Notes |
-| --- | --- |
-| Resource group | Holds everything; delete it and the lab is gone. |
-| Virtual network + 2 subnets | One for the VM, one dedicated to Bastion. |
-| Network security group | Allows RDP to the VM **only** from the Bastion subnet. |
-| Azure Bastion (Basic) + public IP | Browser-based RDP. The VM never gets a public IP. |
-| Network interface | Private IP only. |
-| Windows Server 2025 Datacenter: Azure Edition VM | Trusted Launch (Secure Boot + vTPM), automatic platform patching, Standard SSD, boot diagnostics. |
+- 🔍 **CI** - automatically check every change and preview exactly what it will do
+- 🚀 **CD** - deploy only after a human has reviewed and approved the plan
+- 🔐 **OIDC** - let GitHub sign in to Azure without storing any secrets
+- 🗄️ **Remote state** - why Terraform keeps its memory in Azure Storage
+- 📐 **Terraform best practice** - pinned versions, a tidy file layout, validation and linting
 
 ---
 
-## The pipeline at a glance
+## 🏗️ What gets deployed
 
 ```mermaid
 flowchart LR
-    PR[Pull request] --> CI1["CI: fmt · validate · lint · plan<br/>(read-only identity)"]
-    CI1 --> Review[Review plan in job summary]
-    Review --> Merge[Merge to main]
-    Merge --> CI2["CI: plan<br/>(read-only identity)"]
-    CI2 --> Gate{{"Approval<br/>production environment"}}
-    Gate -->|Approve| CD["CD: re-plan · compare · apply<br/>(deploy identity)"]
-    Gate -->|Reject| Stop[Nothing changes]
+    U["🌐 Your browser"] -- "HTTPS" --> B
+    subgraph RG["📦 rg-myfirstpipeline-dev"]
+        subgraph S1["AzureBastionSubnet"]
+            B["🛡️ Azure Bastion"]
+        end
+        subgraph S2["snet-vm · 🔒 NSG allows RDP from Bastion only"]
+            V["🖥️ Windows Server 2025<br/>no public IP"]
+        end
+        B -- "RDP" --> V
+    end
+
+    classDef bastion fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef vm fill:#dcfce7,stroke:#16a34a,color:#14532d
+    class B bastion
+    class V vm
 ```
 
-- Pull requests **never** deploy. They only prove the change is valid and show what it would do.
-- Merges to `main` plan again, then wait for you to approve before anything changes in Azure.
-- If a plan shows **no changes**, the CD job is skipped - no pointless approvals.
-
-Want every line explained? See [docs/pipeline.md](docs/pipeline.md).
+A private VM you reach through **Azure Bastion** in your browser - it's never exposed to the internet.
 
 ---
 
-## What it costs
+## 🔄 How the pipeline works
 
-Approximate UK South pay-as-you-go prices (December 2026). Check the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) for your region.
+```mermaid
+flowchart LR
+    A["🌱 Branch + commit"] --> B["📬 Pull request"]
+    B --> C["🔍 CI: check & plan"]
+    C --> D["🔀 Merge to main"]
+    D --> E["🔍 CI: check & plan"]
+    E --> F{"⏸️ Approve?"}
+    F -- "✅ Yes" --> G["🚀 CD: deploy to Azure"]
+    F -- "❌ No" --> H["🛑 Nothing changes"]
 
-| Resource | Approx. cost |
+    classDef ci fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef cd fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef stop fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    class C,E ci
+    class G cd
+    class F gate
+    class H stop
+```
+
+- 📬 Pull requests **never** deploy - they only show what *would* change.
+- ⏸️ Merging to `main` plans again, then **waits for you** to approve.
+- 🔬 Curious how each line works? Read the [pipeline deep dive](docs/pipeline.md).
+
+---
+
+## 💷 What it costs
+
+| Resource | Approx. UK South price |
 | --- | --- |
-| Azure Bastion Basic | £0.14 / hour |
-| VM `Standard_B2as_v2` (Windows) | £0.07 / hour |
-| Public IP, disk, state storage | a few pence / day |
+| 🛡️ Azure Bastion Basic | £0.14 / hour |
+| 🖥️ VM `Standard_B2as_v2` (Windows) | £0.07 / hour |
+| 📦 Disk, public IP, state storage | pennies / day |
 | **Total while deployed** | **≈ £0.22 / hour (≈ £5 / day)** |
 
-> **Destroy the lab when you finish each session** (Walkthrough step 6). Bastion is charged while it exists, even if nobody is connected.
+> [!WARNING]
+> Bastion costs money while it exists, even when nobody is connected. **Destroy the lab at the end of every session** (step 6 below).
 
 ---
 
-## Prerequisites
+## ✅ Prerequisites
 
-| You need | Why |
+| You need | Get it |
 | --- | --- |
-| Azure subscription where you are **Owner** | Setup creates role assignments. A free or pay-as-you-go subscription is fine. |
-| GitHub account and a copy of this repo | Fork or "Use this template". Make it **public**, or use GitHub Pro/Team/Enterprise for private repos - environment approvals need one of these. |
-| A browser | Setup runs in [Azure Cloud Shell](https://shell.azure.com); the pipeline runs in GitHub. |
-| *(Optional)* local tools | [VS Code](https://code.visualstudio.com/) + [HashiCorp Terraform extension](https://marketplace.visualstudio.com/items?itemName=HashiCorp.terraform), [Terraform 1.17+](https://developer.hashicorp.com/terraform/install), [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), [TFLint](https://github.com/terraform-linters/tflint). Windows: `winget install Hashicorp.Terraform Microsoft.AzureCLI`. |
+| ☁️ Azure subscription where you're **Owner** | A free or pay-as-you-go subscription works |
+| 😺 GitHub account | [Fork this repo](https://github.com/TheAzureCorner/lab-terraform-myfirstpipeline/fork) and keep it **public** (private repos need GitHub Pro for approvals) |
+| 💻 PowerShell 7, Azure CLI, GitHub CLI, Git | Windows: `winget install Microsoft.PowerShell Microsoft.AzureCLI GitHub.cli Git.Git` <br> macOS: `brew install powershell azure-cli gh git` |
+
+> [!TIP]
+> No installs allowed? [Azure Cloud Shell](https://shell.azure.com) (PowerShell mode) has everything ready to go.
 
 ---
 
-## Repository layout
+## ⚡ Quick start
 
-Pipeline, Terraform and documentation each live in their own folder. The Terraform files follow the [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style#file-names), with resources grouped by purpose.
+**1. 🍴 Clone your fork**
 
-```text
-.
-├── .github/
-│   ├── workflows/deploy.yml     # The CI/CD pipeline
-│   └── dependabot.yml           # Weekly PRs to keep actions and the provider up to date
-├── docs/
-│   ├── setup.md                 # One-off Azure and GitHub setup
-│   └── pipeline.md              # Line-by-line pipeline walkthrough
-├── terraform/
-│   ├── backend.tf               # Where state lives  <- the only file you must edit
-│   ├── terraform.tf             # Terraform + provider versions and provider settings
-│   ├── locals.tf                # Naming, address ranges and tags
-│   ├── main.tf                  # Resource group
-│   ├── network.tf               # VNet, subnets, NSG
-│   ├── bastion.tf               # Azure Bastion + public IP
-│   ├── compute.tf               # NIC + Windows VM
-│   ├── variables.tf             # Inputs, with validation
-│   ├── outputs.tf               # Values shown after deployment
-│   ├── .terraform.lock.hcl      # Exact provider versions + checksums (commit this)
-│   └── .tflint.hcl              # Linter rules, including Azure-specific checks
-├── .gitignore
-└── readme.md
+```powershell
+git clone https://github.com/<you>/lab-terraform-myfirstpipeline.git
+cd lab-terraform-myfirstpipeline
 ```
 
----
+**2. ⚙️ Run the setup script**
 
-## Setup
+```powershell
+az login
+gh auth login
+./scripts/bootstrap.ps1
+```
 
-Follow **[docs/setup.md](docs/setup.md)** once. When you are done you should be able to tick all of these:
+It creates the state storage and pipeline identity in Azure, configures your GitHub repo, and updates `terraform/backend.tf`. Want to know what it does? See [docs/setup.md](docs/setup.md).
 
-- [ ] Resource providers registered
-- [ ] State storage account and `tfstate` container created
-- [ ] `plan` and `apply` managed identities created, with federated credentials for your repo
-- [ ] Role assignments in place
-- [ ] `REPLACE_ME` in [terraform/backend.tf](terraform/backend.tf) swapped for your storage account name (on a branch)
-- [ ] Repository variables: `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_PLAN_CLIENT_ID`, `AZURE_APPLY_CLIENT_ID`
-- [ ] Repository secret: `ADMIN_PASSWORD`
-- [ ] `production` environment with you as a required reviewer, limited to `main`
+**3. 🚀 Follow the walkthrough below**
 
 ---
 
-## Walkthrough
+## 🧭 Walkthrough
 
-### 1. Open your first pull request (CI)
+### 1️⃣ Open your first pull request (CI)
 
-Push the `terraform/backend.tf` change on a branch:
+The script changed `terraform/backend.tf`. Ship it the proper way - on a branch:
 
-```bash
+```powershell
 git switch -c configure-backend
 git add terraform/backend.tf
 git commit -m "Point Terraform at remote state"
 git push -u origin configure-backend
 ```
 
-Open a pull request into `main`. The **CI - validate and plan** check starts automatically.
+Open a pull request on GitHub. The **🔍 CI - Check & Plan** check starts automatically.
 
-1. Click **Details** next to the check, then **Summary**.
-2. Read the Terraform plan. You should see `Plan: 10 to add, 0 to change, 0 to destroy.`
-3. Notice there is no CD job - pull requests never deploy.
+1. Click **Details** ➜ **Summary**.
+2. Read the plan: `Plan: 10 to add, 0 to change, 0 to destroy.` 🎉
+3. Notice there's no deploy job - pull requests never change Azure.
 
-> **Good habit:** protect `main` so nothing merges without a green CI run. **Settings → Rules → Rulesets → New branch ruleset**, target `main`, tick **Require a pull request before merging** and **Require status checks to pass**, and add `CI - validate and plan`.
+### 2️⃣ Merge and approve (CD)
 
-### 2. Merge and approve (CD)
+Merge the pull request, then open the **Actions** tab.
 
-Merge the pull request. In the **Actions** tab, open the new run:
+1. 🔍 **CI** runs again on `main`.
+2. 🚀 **CD - Deploy** shows **⏸️ Waiting for review**.
+3. Check the plan in the CI job's summary.
+4. Click **Review deployments** ➜ tick `production` ➜ **Approve and deploy**.
 
-1. **CI - validate and plan** runs again against `main`.
-2. **CD - apply to production** shows **Waiting for review**.
-3. Open the CI job summary and check the plan is what you expect.
-4. Click **Review deployments**, tick `production`, add a comment, and **Approve and deploy**.
+☕ Bastion takes about 10 minutes. When it finishes, the job summary shows your outputs, including a link to the resource group.
 
-The deployment takes about 10 minutes (Bastion is the slowest part). When it finishes, the run shows a link to your resource group and the job summary lists the outputs.
+### 3️⃣ Connect to your VM
 
-### 3. Connect to the VM
+1. Open the `resource_group_portal_url` link from the outputs.
+2. Open `vm-myfirstpipeline-dev` ➜ **Connect** ➜ **Connect via Bastion**.
+3. Username `azureadmin`, password = the one you gave the setup script.
 
-1. Open the resource group link from the run (or the `resource_group_portal_url` output).
-2. Open `vm-myfirstpipeline-dev` → **Connect** → **Connect via Bastion**.
-3. Username `azureadmin`, password = your `ADMIN_PASSWORD` secret.
+🖥️ A Windows desktop opens in your browser.
 
-A Windows desktop opens in your browser. The VM has no public IP and its NSG only accepts RDP from Bastion.
+### 4️⃣ Make a change
 
-### 4. Make a change the right way
-
-Add an `owner` tag in [terraform/locals.tf](terraform/locals.tf):
+Add yourself as `owner` in [terraform/locals.tf](terraform/locals.tf):
 
 ```hcl
   tags = {
@@ -189,106 +173,114 @@ Add an `owner` tag in [terraform/locals.tf](terraform/locals.tf):
   }
 ```
 
-Open a pull request. The plan now shows `~ update in-place` for every resource - a tag-only change. Merge, review, approve. This loop - **branch → PR → plan → merge → approve → apply** - is the whole workflow.
+Branch ➜ commit ➜ pull request. The plan now shows `~ update in-place` - a safe, tag-only change. Merge, approve, done. **That loop is CI/CD.** 🔁
 
-### 5. See the guardrails work (optional)
+### 5️⃣ Break things on purpose 🧪
 
-| Try this | What stops it |
+| Try this | What catches it |
 | --- | --- |
-| Add extra spaces to `terraform/main.tf` and open a PR | **Check formatting** fails. Fix with `terraform -chdir=terraform fmt -recursive`. |
-| Set `vm_size` to `Standard_B2s` | **Lint** flags it as a retired VM size. |
-| Change `ADMIN_PASSWORD` to `password` | **Plan** fails the password validation rule. |
-| Click **Reject** on a deployment | The CD job never runs; Azure is untouched. |
+| Add random spaces to `terraform/main.tf` | 🎨 **Check formatting** fails. Fix with `terraform -chdir=terraform fmt` |
+| Change `vm_size` to `Standard_B2s` | 🧹 **Lint** flags a retired VM size |
+| Change `location = var.location` to `location = var.oops` in `terraform/main.tf` | ✅ **Validate** fails - there's no `oops` variable |
+| Click **Reject** instead of approve | 🛑 Nothing is deployed |
 
-### 6. Destroy everything
+### 6️⃣ Clean up 🧹
 
-1. **Actions → Terraform CI/CD → Run workflow**.
-2. Branch `main`, tick **Destroy every resource in this configuration**, **Run workflow**.
-3. The CI plan now shows `Plan: 0 to add, 0 to change, 10 to destroy.`
-4. Approve the deployment. Destroying also needs approval, so nobody can wipe the environment by accident.
-
-When you have completely finished the lab, also remove the setup resources - see **Clean up** in [docs/setup.md](docs/setup.md#clean-up-when-you-have-finished-the-lab).
-
----
-
-## Run it locally (optional)
-
-Useful for fast feedback before pushing. Leave `apply` to the pipeline - that is the point of CI/CD. You need the optional local access role from [docs/setup.md](docs/setup.md#optional---run-terraform-from-your-own-machine).
-
-PowerShell:
+1. **Actions** ➜ **🚀 Terraform CI/CD** ➜ **Run workflow** ➜ tick **💣 Destroy all lab resources** ➜ **Run**.
+2. Approve the deployment - destroying needs approval too.
+3. Finished with the lab for good? Remove the setup as well:
 
 ```powershell
-az login
+./scripts/bootstrap.ps1 -Remove
+```
+
+---
+
+## 📁 Repository layout
+
+```text
+.
+├── .github/
+│   ├── workflows/deploy.yml   🚀 the CI/CD pipeline
+│   └── dependabot.yml         🤖 keeps versions up to date
+├── docs/
+│   ├── setup.md               ⚙️ what the setup script does
+│   └── pipeline.md            🔬 the pipeline, line by line
+├── scripts/
+│   └── bootstrap.ps1          🪄 one-off Azure + GitHub setup
+├── terraform/
+│   ├── terraform.tf           📌 Terraform + provider versions
+│   ├── backend.tf             🗄️ where state lives
+│   ├── locals.tf              🏷️ names, address ranges, tags
+│   ├── main.tf                📦 resource group
+│   ├── network.tf             🌐 VNet, subnets, NSG
+│   ├── bastion.tf             🛡️ Azure Bastion
+│   ├── compute.tf             🖥️ the VM
+│   ├── variables.tf           🎛️ inputs
+│   ├── outputs.tf             📊 values shown after deploy
+│   ├── .terraform.lock.hcl    🔒 exact provider versions (commit it!)
+│   └── .tflint.hcl            🧹 lint rules
+└── readme.md
+```
+
+<details>
+<summary>💻 <b>Run Terraform on your own machine (optional)</b></summary>
+
+Handy for quick feedback before you push. Leave `apply` to the pipeline - that's the point! You'll need [Terraform](https://developer.hashicorp.com/terraform/install) and read access to the state (see [docs/setup.md](docs/setup.md)).
+
+```powershell
 $env:ARM_SUBSCRIPTION_ID   = az account show --query id -o tsv
-$env:TF_VAR_admin_password = Read-Host -MaskInput "VM admin password"
+$env:TF_VAR_admin_password = Read-Host -MaskInput "VM password"
 
 cd terraform
 terraform init
-terraform fmt -check -recursive
+terraform fmt -check
 terraform validate
-tflint --init; tflint
 terraform plan
 ```
 
-Bash:
+</details>
 
-```bash
-az login
-export ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv)
-read -rsp "VM admin password: " TF_VAR_admin_password && export TF_VAR_admin_password
+<details>
+<summary>🛡️ <b>Best practices used in this lab</b></summary>
 
-cd terraform
-terraform init
-terraform fmt -check -recursive
-terraform validate
-tflint --init && tflint
-terraform plan
-```
-
----
-
-## Best practices used in this lab
-
-| Practice | Where | Guidance |
-| --- | --- | --- |
-| OIDC workload identity federation - no secrets for Azure sign-in | [deploy.yml](.github/workflows/deploy.yml), [setup.md](docs/setup.md) | [HashiCorp azurerm backend](https://developer.hashicorp.com/terraform/language/backend/azurerm), [Microsoft Learn](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect) |
-| Separate read-only (plan) and deploy (apply) identities | [setup.md](docs/setup.md) | [Microsoft IaC + GitHub Actions](https://learn.microsoft.com/devops/deliver/iac-github-actions) |
-| Approval gate with a GitHub environment | [deploy.yml](.github/workflows/deploy.yml) | [Microsoft IaC + GitHub Actions](https://learn.microsoft.com/devops/deliver/iac-github-actions) |
-| Remote state: Entra ID auth, keys disabled, versioning, soft delete, lock | [backend.tf](terraform/backend.tf), [setup.md](docs/setup.md) | [HashiCorp azurerm backend](https://developer.hashicorp.com/terraform/language/backend/azurerm) |
-| Pinned Terraform, provider and lock file | [terraform.tf](terraform/terraform.tf), [.terraform.lock.hcl](terraform/.terraform.lock.hcl) | [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style#version-pinning) |
-| Standard file layout, typed and described variables/outputs | [terraform/](terraform) | [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style) |
-| `fmt`, `validate` and TFLint on every change | [deploy.yml](.github/workflows/deploy.yml), [.tflint.hcl](terraform/.tflint.hcl) | [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style#linting-and-static-code-analysis) |
-| Input validation and sensitive variables via `TF_VAR_` | [variables.tf](terraform/variables.tf) | [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style#variables) |
-| Plan files never uploaded; apply-time plan checked against the approved one | [deploy.yml](.github/workflows/deploy.yml) | [HashiCorp: plan files contain sensitive data](https://developer.hashicorp.com/terraform/language/style#gitignore) |
-| Actions pinned to commit SHAs, Dependabot updates, minimal token permissions | [deploy.yml](.github/workflows/deploy.yml), [dependabot.yml](.github/dependabot.yml) | [GitHub security hardening](https://docs.github.com/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions) |
-| No public IP on the VM, Bastion, NSG, Trusted Launch, platform patching | [network.tf](terraform/network.tf), [bastion.tf](terraform/bastion.tf), [compute.tf](terraform/compute.tf) | [Azure VM security best practices](https://learn.microsoft.com/azure/virtual-machines/security-recommendations) |
-| Consistent naming and tags | [locals.tf](terraform/locals.tf) | [Cloud Adoption Framework naming](https://learn.microsoft.com/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming) |
-
----
-
-## Troubleshooting
-
-| Symptom | Fix |
+| Practice | Where |
 | --- | --- |
-| **Check formatting** fails | Run `terraform -chdir=terraform fmt -recursive` and commit. |
-| `terraform init` fails mentioning `REPLACE_ME` | Update [terraform/backend.tf](terraform/backend.tf) with your storage account name. |
-| `AADSTS700213` or other sign-in errors | See the troubleshooting table in [docs/setup.md](docs/setup.md#troubleshooting). |
-| CD job does not appear | Expected on pull requests and when the plan has no changes. CD runs only on `main`. |
-| `The plan changed after it was approved` | Something changed in Azure between the two jobs. Re-run the workflow and review the new plan. |
-| `Error acquiring the state lock` | Another run is using the state. Wait for it. Only use `terraform force-unlock` if you are certain no run is active. |
-| `SkuNotAvailable` or quota errors | Change `vm_size` or `location` in [terraform/variables.tf](terraform/variables.tf). |
-| Dependabot pull requests fail at **Initialise** | Expected: Dependabot runs cannot request Azure OIDC tokens. Review the version bump, merge it, and the `main` run will plan it with full access. |
+| 🔐 OIDC sign-in - no Azure secrets stored in GitHub | [deploy.yml](.github/workflows/deploy.yml), [bootstrap.ps1](scripts/bootstrap.ps1) |
+| ⏸️ Human approval before any change | `production` environment in [deploy.yml](.github/workflows/deploy.yml) |
+| 🗄️ Remote state: no storage keys, versioning, soft delete, lock | [backend.tf](terraform/backend.tf), [bootstrap.ps1](scripts/bootstrap.ps1) |
+| 📌 Pinned Terraform, provider and lock file | [terraform.tf](terraform/terraform.tf), [.terraform.lock.hcl](terraform/.terraform.lock.hcl) |
+| 📐 HashiCorp file layout, typed and described variables and outputs | [terraform/](terraform) |
+| 🎨 Format, ✅ validate and 🧹 lint on every change | [deploy.yml](.github/workflows/deploy.yml) |
+| 🙈 Plan files never uploaded (they contain the VM password) | [deploy.yml](.github/workflows/deploy.yml) |
+| 🔒 VM: no public IP, Bastion, NSG, Trusted Launch, auto-patching | [network.tf](terraform/network.tf), [compute.tf](terraform/compute.tf) |
+| 🏷️ Consistent names and tags | [locals.tf](terraform/locals.tf) |
+
+Sources: [HashiCorp style guide](https://developer.hashicorp.com/terraform/language/style) · [HashiCorp azurerm backend](https://developer.hashicorp.com/terraform/language/backend/azurerm) · [Microsoft: IaC with GitHub Actions](https://learn.microsoft.com/devops/deliver/iac-github-actions) · [Microsoft: OIDC for GitHub](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect)
+
+</details>
+
+<details>
+<summary>🆘 <b>Troubleshooting</b></summary>
+
+| Problem | Fix |
+| --- | --- |
+| 🎨 **Check formatting** fails | Run `terraform -chdir=terraform fmt` and commit |
+| `REPLACE_ME` error on **Init** | Run `./scripts/bootstrap.ps1` and commit `terraform/backend.tf` |
+| `AADSTS700213` sign-in error | Repo name or branch doesn't match the identity - re-run the setup script |
+| `AuthorizationFailed` | New permissions can take a few minutes - re-run the job |
+| CD job never appears | Expected on pull requests - CD only runs on `main` |
+| `Error acquiring the state lock` | Another run is busy - wait for it to finish |
+| `SkuNotAvailable` | Change `vm_size` or `location` in [variables.tf](terraform/variables.tf) |
+| 🤖 Dependabot pull requests fail at **Init** | Expected - Dependabot can't sign in to Azure. Merge it and `main` will plan it |
+
+</details>
 
 ---
 
-## Next steps
+## 🏆 Next steps
 
-When you are comfortable with the basics, work through the hands-on [exercises in the pipeline guide](docs/pipeline.md#9-exercises) - PR comments, security scanning, drift detection, a second environment and tests. Then try:
+Ready for more? Try the 🥉 Bronze, 🥈 Silver and 🥇 Gold challenges at the end of the [pipeline deep dive](docs/pipeline.md), then level up with [lab-terraform-workspace](https://github.com/TheAzureCorner/lab-terraform-workspace).
 
-1. **Generate the VM password** with `random_password` and store it in Key Vault so no human ever sees it.
-2. **Use modules** - try an [Azure Verified Module](https://azure.github.io/Azure-Verified-Modules/) in place of a hand-written resource.
-3. **Go further** with [lab-terraform-workspace](https://github.com/TheAzureCorner/lab-terraform-workspace) for more advanced patterns.
-
----
-
-> **Lab notice:** this is a learning environment. Before using the pattern for production, also consider private networking for the state account (private endpoint + self-hosted runners), resource-group-scoped deploy permissions, Azure Policy, and monitoring.
+> [!NOTE]
+> This is a learning lab. For production, also consider private networking for state, a separate read-only identity for pull requests, Azure Policy and monitoring.

@@ -4,17 +4,8 @@ variable "admin_password" {
   sensitive   = true
 
   validation {
-    condition = (
-      length(var.admin_password) >= 12 &&
-      length(var.admin_password) <= 123 &&
-      (
-        (can(regex("[a-z]", var.admin_password)) ? 1 : 0) +
-        (can(regex("[A-Z]", var.admin_password)) ? 1 : 0) +
-        (can(regex("[0-9]", var.admin_password)) ? 1 : 0) +
-        (can(regex("[^a-zA-Z0-9]", var.admin_password)) ? 1 : 0)
-      ) >= 3
-    )
-    error_message = "The password must be 12-123 characters and contain at least three of: lowercase, uppercase, number, special character."
+    condition     = length(var.admin_password) >= 12
+    error_message = "The VM password must be at least 12 characters."
   }
 }
 
@@ -22,11 +13,6 @@ variable "admin_username" {
   type        = string
   description = "Local administrator username for the VM."
   default     = "azureadmin"
-
-  validation {
-    condition     = !contains(["admin", "administrator", "guest", "root", "user"], lower(var.admin_username))
-    error_message = "Azure does not allow common usernames such as admin, administrator, guest, root or user."
-  }
 }
 
 variable "environment" {

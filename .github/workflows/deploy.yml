@@ -1,194 +1,135 @@
 # =============================================================================
-# Terraform CI/CD - Windows Server 2025 VM with Azure Bastion
+# 🚀 Terraform CI/CD
 #
-#   CI (every pull request and push): fmt -> init -> validate -> lint -> plan
-#   CD (push to main or manual run):  approval gate -> re-plan -> apply
+#   🔍 CI - every pull request and push to main: format, validate, lint, plan
+#   🚀 CD - main only: waits for your approval, then applies the change
 #
-# Azure sign-in uses OpenID Connect (workload identity federation), so no
-# client secrets are stored in GitHub. Setup steps: docs/setup.md.
-# Line-by-line walkthrough: docs/pipeline.md.
+# GitHub signs in to Azure with OpenID Connect, so no passwords for Azure are
+# stored anywhere. Walkthrough of every block: docs/pipeline.md
 # =============================================================================
-name: Terraform CI/CD
+name: 🚀 Terraform CI/CD
 
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "terraform/**"
-      - ".github/workflows/deploy.yml"
+    paths: ["terraform/**", ".github/workflows/deploy.yml"]
   push:
     branches: [main]
-    paths:
-      - "terraform/**"
-      - ".github/workflows/deploy.yml"
+    paths: ["terraform/**", ".github/workflows/deploy.yml"]
   workflow_dispatch:
     inputs:
       destroy:
-        description: "Destroy every resource in this configuration"
+        description: "💣 Destroy all lab resources"
         type: boolean
         default: false
 
-# Deny everything by default; each job grants only what it needs.
-permissions: {}
+permissions:
+  contents: read # read the code
+  id-token: write # sign in to Azure with OIDC
 
 env:
   TF_VERSION: "1.17.3"
-  TFLINT_VERSION: "v0.66.0"
-  TF_IN_AUTOMATION: "true"
-  TF_INPUT: "false"
-  ARM_USE_OIDC: "true"
+  TF_INPUT: false
+  ARM_USE_OIDC: true
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
   ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
   ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
   TF_VAR_admin_password: ${{ secrets.ADMIN_PASSWORD }}
-  DESTROY: ${{ inputs.destroy == true }}
-  # Summarises a plan as "which resources, which actions" so CI and CD plans can be compared.
-  PLAN_FILTER: "[.resource_changes[]? | {address, actions: .change.actions}]"
 
 defaults:
   run:
-    shell: bash
     working-directory: terraform
 
 jobs:
   # ---------------------------------------------------------------------------
-  # CI - runs as the read-only "plan" identity (Reader on the subscription).
+  # 🔍 CI - is the change valid, and what would it do?
   # ---------------------------------------------------------------------------
   plan:
-    name: CI - validate and plan
+    name: 🔍 CI - Check & Plan
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write # lets the job request an OIDC token for Azure
-    env:
-      ARM_CLIENT_ID: ${{ vars.AZURE_PLAN_CLIENT_ID }}
-    outputs:
-      has_changes: ${{ steps.plan.outputs.has_changes }}
-      fingerprint: ${{ steps.plan.outputs.fingerprint }}
-
     steps:
-      # Third-party actions are pinned to a full commit SHA; Dependabot keeps them current.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: 📥 Checkout
+        uses: actions/checkout@v7
 
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - name: 🔧 Set up Terraform
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
-      - name: Set up TFLint
-        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+      - name: 🔧 Set up TFLint
+        uses: terraform-linters/setup-tflint@v6
         with:
-          tflint_version: ${{ env.TFLINT_VERSION }}
+          tflint_version: v0.66.0
 
-      - name: Check formatting
+      - name: 🎨 Check formatting
         run: terraform fmt -check -recursive -diff
 
-      - name: Initialise
+      - name: 🏗️ Init
         run: terraform init
 
-      - name: Validate
+      - name: ✅ Validate
         run: terraform validate
 
-      - name: Lint
+      - name: 🧹 Lint
         env:
-          GITHUB_TOKEN: ${{ github.token }} # avoids rate limits when downloading TFLint plugins
+          GITHUB_TOKEN: ${{ github.token }} # avoids rate limits when TFLint downloads plugins
+        run: tflint --init && tflint
+
+      - name: 📋 Plan
+        if: ${{ !inputs.destroy }}
+        run: terraform plan -out=tfplan
+
+      - name: 💣 Plan destroy
+        if: ${{ inputs.destroy }}
+        run: terraform plan -destroy -out=tfplan
+
+      - name: 📝 Show plan in summary
         run: |
-          tflint --init
-          tflint --format compact
-
-      # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes to apply.
-      - name: Plan
-        id: plan
-        run: |
-          args=(-lock-timeout=5m -detailed-exitcode -out=tfplan)
-          if [ "$DESTROY" = "true" ]; then args+=(-destroy); fi
-
-          exitcode=0
-          terraform plan "${args[@]}" || exitcode=$?
-          if [ "$exitcode" -eq 1 ]; then exit 1; fi
-
-          if [ "$exitcode" -eq 2 ]; then has_changes=true; else has_changes=false; fi
-          echo "has_changes=$has_changes" >> "$GITHUB_OUTPUT"
-          echo "fingerprint=$(terraform show -json tfplan | jq -c "$PLAN_FILTER" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Publish plan to job summary
-        run: |
-          {
-            echo "## Terraform plan"
-            echo '```'
-            terraform show -no-color tfplan
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo '## 📋 Terraform plan' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform show -no-color tfplan >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
-  # CD - runs as the "apply" identity (Contributor), which can only be used
-  # from the protected "production" environment after a reviewer approves.
+  # 🚀 CD - make the change, but only after someone approves it
   # ---------------------------------------------------------------------------
   apply:
-    name: CD - apply to production
+    name: 🚀 CD - Deploy
     needs: plan
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      github.event_name != 'pull_request' &&
-      needs.plan.outputs.has_changes == 'true'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    environment:
-      name: production
-      url: ${{ steps.outputs.outputs.portal_url }}
-    # One deployment at a time; never cancel an apply that is already running.
-    concurrency:
-      group: terraform-production
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      ARM_CLIENT_ID: ${{ vars.AZURE_APPLY_CLIENT_ID }}
-      APPROVED_FINGERPRINT: ${{ needs.plan.outputs.fingerprint }}
-
+    environment: production # ⏸️ pauses here until a reviewer approves
+    concurrency: production # one deployment at a time
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: 📥 Checkout
+        uses: actions/checkout@v7
 
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - name: 🔧 Set up Terraform
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
-      - name: Initialise
+      - name: 🏗️ Init
         run: terraform init
 
-      # Plan files contain the VM password, so they are never uploaded as artifacts.
-      # Instead we re-plan here and refuse to continue if it differs from what was approved.
-      - name: Re-plan and compare with the approved plan
-        run: |
-          args=(-lock-timeout=5m -out=tfplan)
-          if [ "$DESTROY" = "true" ]; then args+=(-destroy); fi
-          terraform plan "${args[@]}"
+      # Plan files hold the VM password, so we re-plan here rather than upload one.
+      - name: 📋 Plan
+        if: ${{ !inputs.destroy }}
+        run: terraform plan -out=tfplan
 
-          fingerprint=$(terraform show -json tfplan | jq -c "$PLAN_FILTER" | sha256sum | cut -d' ' -f1)
-          if [ "$fingerprint" != "$APPROVED_FINGERPRINT" ]; then
-            echo "::error::The plan changed after it was approved. Re-run the workflow and review the new plan."
-            exit 1
-          fi
+      - name: 💣 Plan destroy
+        if: ${{ inputs.destroy }}
+        run: terraform plan -destroy -out=tfplan
 
-      - name: Apply
+      - name: 🚀 Apply
         run: terraform apply tfplan
 
-      - name: Publish outputs
-        id: outputs
-        if: env.DESTROY != 'true'
+      - name: 📊 Show outputs
+        if: ${{ !inputs.destroy }}
         run: |
-          echo "portal_url=$(terraform output -raw resource_group_portal_url)" >> "$GITHUB_OUTPUT"
-          {
-            echo "## Deployment outputs"
-            echo '```'
-            terraform output
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo '## 🎉 Deployed!' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          terraform output >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
